@@ -1,0 +1,61 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { settings, membership, fresh, readerRoute, returnPath } = require('../src/policy.cjs');
+
+const env = {
+  OIDC_ISSUER: 'https://login.example/realms/test',
+  OIDC_CLIENT_ID: 'observe-lo', OIDC_CLIENT_SECRET: 'test-secret',
+  FRONTEND_URL: 'https://observe.example', OIDC_REQUIRED_GROUP: '/observe-lo-read',
+  OIDC_TEAM_ID: '0123456789abcdef01234567', EXPRESS_SESSION_SECRET: 'a'.repeat(32),
+};
+const cfg = () => settings(env);
+const claims = { iss: env.OIDC_ISSUER, sub: 'user-id', iat: 100, exp: 999,
+  email: 'operator@example.org', email_verified: true, groups: ['/observe-lo-read'] };
+
+test('only an exact group in a signed membership array grants the site', () => {
+  assert.equal(membership(claims, cfg(), 105_000).subject, 'user-id');
+  for (const groups of [undefined, '/observe-lo-read', ['/observe-lo-reader'], ['/observe-x-read']]) {
+    assert.throws(() => membership({ ...claims, groups }, cfg(), 105_000));
+  }
+  for (const invalid of [{ iss: 'https://other.example' }, { sub: '' }, { email_verified: false }]) {
+    assert.throws(() => membership({ ...claims, ...invalid }, cfg(), 105_000));
+  }
+});
+
+test('authorization ages from token issue time and expires at the earlier deadline', () => {
+  const grant = membership(claims, cfg(), 130_000);
+  assert.equal(grant.until, 160_000);
+  assert.ok(fresh(grant, cfg(), 159_999));
+  assert.equal(fresh(grant, cfg(), 160_000), false);
+  assert.equal(fresh(grant, { ...cfg(), group: '/other' }, 130_000), false);
+  assert.equal(fresh(undefined, cfg(), 130_000), false);
+  assert.equal(membership({ ...claims, exp: 134 }, cfg(), 131_000).until, 134_000);
+  assert.throws(() => membership(claims, cfg(), 200_000));
+});
+
+test('derive the callback only from a configured public origin', () => {
+  assert.equal(cfg().callback, 'https://observe.example/api/oidc/callback');
+  for (const url of ['http://example.org', 'https://example.org/extra', 'https://id:pw@example.org']) {
+    assert.throws(() => settings({ ...env, FRONTEND_URL: url }));
+  }
+  assert.throws(() => settings({ ...env, OIDC_SESSION_MAX_AGE_SECONDS: 'NaN' }));
+  assert.throws(() => settings({ ...env, OIDC_CLIENT_SECRET: '' }));
+});
+
+test('readers can query their configured connection but cannot test arbitrary hosts or manage the team', () => {
+  for (const [method, path] of [['GET','/me'], ['GET','/sources'], ['GET','/connections'], ['POST','/clickhouse-proxy/']]) {
+    assert.ok(readerRoute(method, path), path);
+  }
+  for (const [method, path] of [['POST','/clickhouse-proxy/test'], ['POST','/connections'], ['GET','/mcp'], ['GET','/api/v2/dashboards'], ['POST','/team/invitation'], ['GET','/team/invitations']]) {
+    assert.equal(readerRoute(method, path), false, path);
+  }
+});
+
+test('renewal restores a local search or dashboard and defaults to search', () => {
+  const origin = 'https://observe.example';
+  assert.equal(returnPath('/search?from=123', origin), '/search?from=123');
+  assert.equal(returnPath('/dashboards/0123456789abcdef01234567#logs', origin), '/dashboards/0123456789abcdef01234567#logs');
+  for (const unsafe of [undefined, '/login', '/api/logout', '//other.example/search', 'https://other.example/search']) {
+    assert.equal(returnPath(unsafe, origin), '/search');
+  }
+});

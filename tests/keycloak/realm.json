@@ -1,0 +1,29 @@
+{
+  "realm": "hyperdx-test", "enabled": true, "sslRequired": "none", "registrationAllowed": false,
+  "groups": [{"name": "observe-lo-read"}, {"name": "observe-x-read"}],
+  "clients": [{
+    "clientId": "observe-lo", "protocol": "openid-connect", "enabled": true,
+    "publicClient": false, "secret": "isolated-client", "standardFlowEnabled": true,
+    "implicitFlowEnabled": false, "directAccessGrantsEnabled": false,
+    "redirectUris": ["http://127.0.0.1:8080/api/oidc/callback"],
+    "attributes": {"pkce.code.challenge.method": "S256"},
+    "protocolMappers": [{
+      "name": "site membership", "protocol": "openid-connect", "protocolMapper": "oidc-group-membership-mapper",
+      "config": {"claim.name": "groups", "full.path": "true", "id.token.claim": "true"}
+    }]
+  }, {
+    "clientId": "observe-x", "protocol": "openid-connect", "enabled": true,
+    "publicClient": false, "secret": "isolated-other-client", "standardFlowEnabled": true,
+    "implicitFlowEnabled": false, "directAccessGrantsEnabled": false,
+    "redirectUris": ["http://127.0.0.1:8080/test/other-client-callback"],
+    "attributes": {"pkce.code.challenge.method": "S256"}
+  }],
+  "users": [
+    {"username": "lo-reader", "email": "lo@example.test", "emailVerified": true, "enabled": true,
+     "firstName": "LO", "lastName": "Reader", "groups": ["/observe-lo-read"],
+     "credentials": [{"type": "password", "value": "isolated-user", "temporary": false}]},
+    {"username": "x-reader", "email": "x@example.test", "emailVerified": true, "enabled": true,
+     "firstName": "X", "lastName": "Reader", "groups": ["/observe-x-read"],
+     "credentials": [{"type": "password", "value": "isolated-user", "temporary": false}]}
+  ]
+}
