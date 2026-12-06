@@ -9,7 +9,32 @@ def replace_once(contents, marker, replacement):
     return contents.replace(marker, replacement)
 
 
+def configure_database_proxy(contents):
+    marker = "const proxyMiddleware: RequestHandler ="
+    contents = replace_once(contents, marker, """const databaseTls = require('/opt/hyperdx-oidc/src/reader-tls.cjs').readerTls(process.env);
+
+""" + marker)
+    marker = "    changeOrigin: true,"
+    contents = replace_once(contents, marker, marker + """
+    ...(databaseTls ? { agent: databaseTls.agent, followRedirects: false } : {}),""")
+    marker = "      const { searchParams, pathname } = parsedUrl;"
+    contents = replace_once(contents, marker, marker + """
+      databaseTls?.checkQuery(searchParams);""")
+    marker = "      return _req._hdx_connection.host;"
+    contents = replace_once(contents, marker,
+                            "      return databaseTls ? databaseTls.target(_req._hdx_connection) : _req._hdx_connection.host;")
+    marker = "        if (_req.method !== 'POST') {"
+    contents = replace_once(contents, marker, "        databaseTls?.setHeaders(proxyReq);\n\n" + marker)
+    marker = "        observeUpstreamResponse(proxyRes, res);"
+    return replace_once(contents, marker, marker + """
+        if (databaseTls && proxyRes.statusCode && proxyRes.statusCode >= 300 && proxyRes.statusCode < 400) {
+          delete proxyRes.headers.location;
+          proxyRes.statusCode = 502;
+        }""")
+
+
 def prepare(root):
+    proxy = root / "packages/api/src/routers/api/clickhouseProxy.ts"
     api = root / "packages/api/src/api-app.ts"
     frontend = root / "packages/app/src/AuthPage.tsx"
     transport = root / "packages/common-utils/src/clickhouse/browser.ts"
@@ -54,6 +79,7 @@ require('/opt/hyperdx-oidc/src/hyperdx.cjs').install(app, {
     return response;
   });""")
     transport_text = replace_once(transport_text, "const standardModeFetch:", "let renewingOidcSession = false;\nconst standardModeFetch:")
+    proxy.write_text(configure_database_proxy(proxy.read_text()))
     transport.write_text(transport_text)
     public_config.write_text(config_text)
     api.write_text(api_text)

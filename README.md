@@ -22,6 +22,20 @@ Register a confidential web client with the identity provider. Enable authorizat
 
 Use HTTPS on the public origin and the issuer. Forward the original HTTPS scheme from the trusted proxy and restrict the API, database ports and OpAMP endpoint to the private network. Configure HyperDX's usual token encryption key and separate collector credentials.
 
+## Use a database reader certificate
+
+Configure these three variables on the API process to enable certificate authentication on the SQL proxy.
+
+| Setting | Example |
+| --- | --- |
+| `CLICKHOUSE_MTLS_ORIGIN` | `https://clickhouse:18443`, the single enrolled HTTPS origin |
+| `CLICKHOUSE_MTLS_USER` | `observe_lo_reader`, the ClickHouse certificate user with SELECT on the site's approved views |
+| `CLICKHOUSE_MTLS_DIRECTORY` | `/run/site-reader/active`, an absolute path to the active credential generation |
+
+Give the saved HyperDX connection the same origin and username and leave the password empty. Keep the private key in a read-only workload mount. Each generation contains `ca.pem` for authenticating the database server, `cert.pem` for the reader certificate chain, and `key.pem` accessible only to the API service. Include the configured hostname or IP in the server certificate's SAN. The SQL proxy uses TLS 1.3, verifies the server, sets the certificate-authentication headers, and refuses a different origin, reader or upstream redirect. These credentials belong to the database connection. Keycloak uses its own keys.
+
+Mount the **parent** of the active symlink. Write the three files to a new generation directory, authorize its distinct client subject in ClickHouse, then atomically replace the symlink. The next query opens a new TLS connection and reads the selected generation. Keep the old directory through in-flight handshakes. Remove the retired subject from the database user and test its leaf separately. A shared authorized CN would allow both leaves. A query already in progress can finish under its original authorization.
+
 ## Build and initialize
 
 Run `./build.sh` with Docker Buildx, curl, tar and Python 3 available. It downloads the source archive for upstream commit `041c19bc547bca37308aecc17da141c8340e1d35`, applies the HyperDX changes and builds `hyperdx-oidc:2.47.0`. It prints the temporary checkout path and removes it on exit.
@@ -39,3 +53,5 @@ The read-only UI admits a protected request until the earlier of ID-token expiry
 ## Verify
 
 `npm test` runs the local authorization policy checks. After building the image, run `npm run test:keycloak` to launch a private Compose network with real Keycloak, MongoDB, ClickHouse and Chromium. The suite drives the normal HyperDX login page, challenges the PKCE, nonce and client binding, replays a callback, reads a known LO row, attempts a cross-site read, and withdraws a group while a session is open. The fixture uses disposable credentials, publishes no host ports and removes its containers and volumes on exit.
+
+Run `npm run test:reader-tls` after the build to repeat the browser scenario against a certificate-only database reader. It also checks client identity and redirect handling in the built SQL proxy. `npm test` exercises rotation, withdrawal and destination binding with synthetic P-384 certificates.

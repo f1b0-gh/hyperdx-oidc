@@ -1,0 +1,11 @@
+<clickhouse>
+  <https_port>18443</https_port>
+  <openSSL><server replace="1">
+    <certificateFile>/run/server-tls/cert.pem</certificateFile>
+    <privateKeyFile>/run/server-tls/key.pem</privateKeyFile>
+    <caConfig>/run/server-tls/ca.pem</caConfig>
+    <loadDefaultCAFile>false</loadDefaultCAFile>
+    <verificationMode>strict</verificationMode>
+    <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1,tlsv1_2</disableProtocols>
+  </server></openSSL>
+</clickhouse>

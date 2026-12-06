@@ -1,0 +1,18 @@
+x-connections: &connections '[{"name":"LO","host":"https://clickhouse:18443","username":"reader"}]'
+services:
+  clickhouse:
+    volumes:
+      - ${READER_FIXTURE_DIR:?}/server:/run/server-tls:ro
+      - ./reader-tls.xml:/etc/clickhouse-server/config.d/reader-tls.xml:ro
+      - ./reader-tls.sql:/docker-entrypoint-initdb.d/z-reader-tls.sql:ro
+  app:
+    environment:
+      DEFAULT_CONNECTIONS: *connections
+      CLICKHOUSE_MTLS_ORIGIN: https://clickhouse:18443
+      CLICKHOUSE_MTLS_USER: reader
+      CLICKHOUSE_MTLS_DIRECTORY: /run/reader-tls
+    volumes:
+      - ${READER_FIXTURE_DIR:?}/first:/run/reader-tls:ro
+  bootstrap:
+    environment:
+      DEFAULT_CONNECTIONS: *connections
