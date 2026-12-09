@@ -2,7 +2,17 @@
 
 Native OpenID Connect sign-in for the self-hosted HyperDX UI and API in ClickStack 2.47.0. Each site runs its own instance, OIDC client, MongoDB database and scoped ClickHouse reader. HyperDX uses its existing Passport session after sign-in. The OpenTelemetry Collector keeps its own credentials.
 
-The main-branch publish job pushes the qualified Linux x86-64 image to `ghcr.io/f1b0-gh/hyperdx-oidc:2.47.0` and tags the same image `sha-<merge-commit>`.
+## Published image
+
+The Linux x86-64 image for ClickStack **2.47.0** was published on December 6,
+2026 from [`4977bf7cf391`](https://github.com/f1b0-gh/hyperdx-oidc/commit/4977bf7cf3914ee8864dfd98888730cd2908d93b). The `2.47.0` and
+`sha-4977bf7cf3914ee8864dfd98888730cd2908d93b` tags resolved to the same
+manifest in the [publication run](https://github.com/f1b0-gh/hyperdx-oidc/actions/runs/47640690353).
+Pull by digest for a reproducible installation.
+
+```sh
+docker pull ghcr.io/f1b0-gh/hyperdx-oidc@sha256:afb70ea792ad15044f0d2b09c259f2e284c6415d4d7e536529d6bd592f75c27c
+```
 
 ## Configure a site
 
