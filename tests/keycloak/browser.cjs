@@ -116,7 +116,7 @@ async function run() {
     assert.equal(good.status(), 200);
     assert.equal((await good.text()).trim(), 'lo-observation');
     const wrongSite = await query('SELECT marker FROM x.observations');
-    assert.ok(wrongSite.status() >= 400);
+    assert.equal(wrongSite.status(), 403);
     assert.match(await wrongSite.text(), /ACCESS_DENIED|Not enough privileges/i);
     assert.equal((await http.post(site + '/api/register/password')).status(), 403);
     assert.equal((await http.post(site + '/api/login/password')).status(), 403);
