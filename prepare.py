@@ -11,6 +11,7 @@ def replace_once(contents, marker, replacement):
 
 def prepare(root):
     api = root / "packages/api/src/api-app.ts"
+    proxy = root / "packages/api/src/routers/api/clickhouseProxy.ts"
     frontend = root / "packages/app/src/AuthPage.tsx"
     transport = root / "packages/common-utils/src/clickhouse/browser.ts"
     public_config = root / "packages/app/pages/api/config.ts"
@@ -54,6 +55,15 @@ require('/opt/hyperdx-oidc/src/hyperdx.cjs').install(app, {
     return response;
   });""")
     transport_text = replace_once(transport_text, "const standardModeFetch:", "let renewingOidcSession = false;\nconst standardModeFetch:")
+    upstream = "        observeUpstreamResponse(proxyRes, res);"
+    proxy_text = replace_once(proxy.read_text(), upstream, upstream + """
+        // ClickHouse reports ACCESS_DENIED as HTTP 500 for a scoped reader.
+        if (proxyRes.statusCode === 500 &&
+            proxyRes.headers['x-clickhouse-exception-code'] === '497') {
+          proxyRes.statusCode = 403;
+          proxyRes.statusMessage = 'Forbidden';
+        }""")
+    proxy.write_text(proxy_text)
     transport.write_text(transport_text)
     public_config.write_text(config_text)
     api.write_text(api_text)
