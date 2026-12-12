@@ -3,6 +3,8 @@
 const { createHash } = require('node:crypto');
 const { settings, membership, fresh, readerRoute, returnPath } = require('./policy.cjs');
 
+const { effectiveSession, sessionRenewal } = require('./session-renewal.cjs');
+
 const sessionCall = (owner, method, ...args) =>
   new Promise((resolve, reject) => owner[method](...args, err => err ? reject(err) : resolve()));
 const browserKey = req => createHash('sha256').update(req.sessionID).digest('hex');
@@ -18,6 +20,10 @@ function install(app, { express, User, Team, localMode }) {
   const oidc = require('openid-client');
   const pending = User.db.collection('oidc_pending');
   const router = express.Router();
+  const renew = process.env.OIDC_REVALIDATE_SESSION === '1' ? sessionRenewal(
+    cfg, User.db.collection('oidc_session_renewals'),
+    async token => oidc.refreshTokenGrant(await client(), token), membership,
+  ) : undefined;
   let configured;
   let indexes;
 
@@ -124,6 +130,7 @@ function install(app, { express, User, Team, localMode }) {
       stage = 'session';
       await sessionCall(req, 'logIn', user);
       req.session.oidcGrant = { ...grant, user: String(user._id) };
+      await renew?.bind(req, claims, tokens);
       await sessionCall(req.session, 'save');
       return res.redirect(303, cfg.origin + returnPath(attempt.returnTo, cfg.origin));
     } catch (error) {
@@ -134,11 +141,23 @@ function install(app, { express, User, Team, localMode }) {
 
   router.get('/logout', async (req, res) => {
     try {
-      await sessionCall(req.session, 'destroy');
+      // Destroy the authoritative login even if removing its separate renewal
+      // record fails. A running exchange checks the session store again.
+      const removal = renew?.discard(req);
+      await Promise.all([sessionCall(req.session, 'destroy'), removal]);
       res.set('Cache-Control', 'no-store').type('html').send('Signed out of HyperDX. <a href="/api/oidc/login">Sign in</a>');
     } catch {
       res.sendStatus(503);
     }
+  });
+
+  if (renew) router.use(async (req, res, next) => {
+    const path = req.path;
+    if (!readerRoute(req.method, path)) return next();
+    if ((req.headers.origin && req.headers.origin !== cfg.origin) || req.headers['sec-fetch-site'] === 'cross-site') return next();
+    // Existing route handlers retain their own method, admission and 401 UI.
+    if (await renew.check(req) === 503) return res.set('Cache-Control', 'no-store').sendStatus(503);
+    return next();
   });
 
   router.use(siteReader(cfg));
@@ -150,7 +169,7 @@ function siteReader(cfg) {
     const path = req.path;
     if (req.method === 'GET' && ['/health', '/ready', '/installation'].includes(path)) return next();
     if (!readerRoute(req.method, path)) return res.sendStatus(403);
-    const grant = req.session.oidcGrant;
+    const grant = effectiveSession(req, req.session.oidcGrant);
     if (!fresh(grant, cfg, Date.now()) || !req.user ||
         grant.user !== String(req.user._id) || String(req.user.team) !== cfg.team) {
       res.set({ 'X-HyperDX-Reauthenticate': '1', 'Cache-Control': 'no-store' });

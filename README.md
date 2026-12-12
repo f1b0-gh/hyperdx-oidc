@@ -27,6 +27,7 @@ Register a confidential web client with the identity provider. Enable authorizat
 | `OIDC_REQUIRED_GROUP` | `/observe-lo-read` |
 | `OIDC_TEAM_ID` | The existing site team’s 24-character lowercase MongoDB ObjectId, or a new ID chosen once for a fresh database |
 | `OIDC_SESSION_MAX_AGE_SECONDS` | Defaults to 60. The supported range is 1–3600 |
+| `OIDC_REVALIDATE_SESSION` | Set to `1` to revalidate an active server session with an authenticated refresh grant after the local freshness window. The original signed token expiry bounds the session. |
 | `EXPRESS_SESSION_SECRET` | A random secret of at least 32 characters, shared by this site's replicas |
 | `MONGO_URI`, `DEFAULT_CONNECTIONS`, `DEFAULT_SOURCES` | Standard HyperDX configuration. Give the connection user SELECT on the site's approved views and enforce read-only SQL in ClickHouse. The fixture uses a SELECT-only user with `readonly=2` so HyperDX can set per-query output formatting |
 
