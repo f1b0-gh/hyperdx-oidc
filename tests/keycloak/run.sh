@@ -13,15 +13,23 @@ cleanup() {
 }
 trap cleanup EXIT
 "${compose[@]}" build browser
-for enabled in 1 0; do
-  export OIDC_REVALIDATE_SESSION="$enabled" OIDC_LOGOUT_PROVIDER="$enabled"
-  echo "Testing with session renewal and provider logout set to $enabled"
+for mode in defaults opt-out; do
+  if [[ "$mode" == defaults ]]; then
+    unset OIDC_REVALIDATE_SESSION OIDC_LOGOUT_PROVIDER OIDC_LOGIN_MAX_PER_MINUTE
+  else
+    export OIDC_REVALIDATE_SESSION=0 OIDC_LOGOUT_PROVIDER=0 OIDC_LOGIN_MAX_PER_MINUTE=90
+  fi
+  echo "Testing session $mode"
   "${compose[@]}" up -d app
+  "${compose[@]}" exec -T mongo sh -c 'exec "$(command -v mongosh || command -v mongo)" hyperdx --quiet --eval "$1"' check \
+    'db.dashboards.insertOne({ _id: ObjectId("67527aff0000000000000002"), team: ObjectId("67527aff0000000000000001"),
+      name: "Reader dashboard", tiles: [], tags: [], filters: [], createdAt: new Date(), updatedAt: new Date() })'
   "${compose[@]}" run --rm --no-deps browser
+  "${compose[@]}" logs --no-color app | grep -F 'HyperDX OIDC code exchange Nonce mismatch' >/dev/null
   # Every successful login has now been replaced, signed out or denied on
   # renewal. A previous Passport session must not leave a credential behind.
   "${compose[@]}" exec -T mongo sh -c 'exec "$(command -v mongosh || command -v mongo)" hyperdx --quiet --eval "$1"' check \
     'if (db.oidc_session_renewals.countDocuments({}) !== 0) throw new Error("orphaned renewal records")'
   # Each pass removes group membership. Start the next one with a fresh realm.
-  if ((enabled)); then "${compose[@]}" down -v --remove-orphans; fi
+  if [[ "$mode" == defaults ]]; then "${compose[@]}" down -v --remove-orphans; fi
 done

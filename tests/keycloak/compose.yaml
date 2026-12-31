@@ -15,8 +15,9 @@ x-hyperdx: &hyperdx
     OIDC_REQUIRED_GROUP: /observe-lo-read
     OIDC_ALLOW_HTTP_LOOPBACK: '1'
     OIDC_SESSION_MAX_AGE_SECONDS: '30'
-    OIDC_REVALIDATE_SESSION: ${OIDC_REVALIDATE_SESSION:-0}
-    OIDC_LOGOUT_PROVIDER: ${OIDC_LOGOUT_PROVIDER:-0}
+    OIDC_REVALIDATE_SESSION:
+    OIDC_LOGOUT_PROVIDER:
+    OIDC_LOGIN_MAX_PER_MINUTE:
     USAGE_STATS_ENABLED: 'false'
     DEFAULT_CONNECTIONS: '[{"name":"LO","host":"http://clickhouse:8123","username":"reader","password":"isolated-reader"}]'
     DEFAULT_SOURCES: '[{"name":"LO observations","kind":"log","connection":"LO","from":{"databaseName":"lo","tableName":"observations"},"timestampValueExpression":"Timestamp","displayedTimestampValueExpression":"Timestamp","implicitColumnExpression":"marker","bodyExpression":"marker","serviceNameExpression":"ServiceName","severityTextExpression":"SeverityText","defaultTableSelectExpression":"Timestamp, marker"}]'
@@ -58,8 +59,9 @@ services:
   browser:
     build: .
     environment:
-      OIDC_REVALIDATE_SESSION: ${OIDC_REVALIDATE_SESSION:-0}
-      OIDC_LOGOUT_PROVIDER: ${OIDC_LOGOUT_PROVIDER:-0}
+      OIDC_REVALIDATE_SESSION:
+      OIDC_LOGOUT_PROVIDER:
+      OIDC_LOGIN_MAX_PER_MINUTE:
     network_mode: service:keycloak
     depends_on:
       app: {condition: service_started}

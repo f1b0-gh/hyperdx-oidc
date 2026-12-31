@@ -3,12 +3,17 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      promote_digest:
+        description: "Repoint 2.47.0 to this verified main image digest. Leave blank to build."
+        type: string
+        required: false
 permissions:
   contents: read
   packages: write
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !inputs.promote_digest
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -26,3 +31,23 @@ jobs:
           image="ghcr.io/$GITHUB_REPOSITORY"
           docker tag hyperdx-oidc:2.47.0 "$image:sha-$GITHUB_SHA"
           docker push "$image:sha-$GITHUB_SHA"
+  promote:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.promote_digest != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Promote the published image for this main commit
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DIGEST: ${{ inputs.promote_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/$GITHUB_REPOSITORY"
+          digest_of() {
+            docker buildx imagetools inspect "$1" | awk '/^Digest:/ {print $2}'
+          }
+          test "$(digest_of "$image:sha-$GITHUB_SHA")" = "$DIGEST"
+          docker buildx imagetools create --prefer-index=false --tag "$image:2.47.0" "$image@$DIGEST"
+          test "$(digest_of "$image:2.47.0")" = "$DIGEST"

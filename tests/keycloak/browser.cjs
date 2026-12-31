@@ -8,8 +8,8 @@ const kc = 'http://127.0.0.1:8180';
 const realm = 'hyperdx-test';
 const callback = site + '/api/oidc/callback';
 const authorization = kc + '/realms/' + realm + '/protocol/openid-connect/auth';
-const revalidate = process.env.OIDC_REVALIDATE_SESSION === '1';
-const providerLogout = process.env.OIDC_LOGOUT_PROVIDER === '1';
+const revalidate = process.env.OIDC_REVALIDATE_SESSION !== '0';
+const providerLogout = process.env.OIDC_LOGOUT_PROVIDER !== '0';
 const noRedirect = { maxRedirects: 0 };
 
 async function waitReady(url) {
@@ -165,6 +165,28 @@ async function checkSession(browser) {
   console.log('Logout passed with provider logout ' + (providerLogout ? 'enabled' : 'disabled') + '.');
 }
 
+async function checkSharedAddress() {
+  // Independent browsers behind one proxy. Don't carry an attempt cookie
+  // between requests or follow the redirect to Keycloak.
+  const limit = Number(process.env.OIDC_LOGIN_MAX_PER_MINUTE ?? 600);
+  for (let i = 0; i <= 2 * limit; i++) {
+    const response = await fetch(site + '/api/oidc/login', { redirect: 'manual' });
+    const body = await response.text();
+    assert.equal(response.headers.get('ratelimit-limit'), String(limit));
+    if (response.status === 429) {
+      assert.ok(i >= 61);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      const seconds = Number(response.headers.get('retry-after'));
+      assert.ok(seconds > 0 && seconds <= 60);
+      assert.match(body, /Reload this page/);
+      return;
+    }
+    assert.equal(response.status, 303);
+    if (i === 60 && !process.env.OIDC_LOGIN_MAX_PER_MINUTE) return;
+  }
+  assert.fail('Configured login limit did not take effect');
+}
+
 async function run() {
   await Promise.all([waitReady(kc + '/realms/' + realm + '/.well-known/openid-configuration'),
     waitReady(site + '/api/installation')]);
@@ -180,6 +202,9 @@ async function run() {
     const { context, page, replay } = await login(browser, 'lo-reader', 303);
     await page.getByTestId('search-submit-button').click();
     await page.getByTestId('search-results-table').getByText('lo-observation', { exact: true }).first().waitFor();
+    for (const id of ['save-search-button', 'update-search-button', 'alerts-button', 'favorite-button']) {
+      assert.equal(await page.getByTestId(id).count(), 0, id);
+    }
     const http = context.request;
     assert.equal((await http.get(replay)).status(), 400);
     const me = await http.get(site + '/api/me');
@@ -204,6 +229,23 @@ async function run() {
     assert.equal((await http.post(site + '/api/login/password')).status(), 403);
     assert.equal((await http.post(site + '/api/team/setup/forged')).status(), 403);
     assert.equal((await http.post(site + '/api/connections')).status(), 403);
+    assert.equal((await http.post(site + '/api/saved-search')).status(), 403);
+    assert.equal((await http.post(site + '/api/dashboards')).status(), 403);
+    const dashboard = await context.newPage();
+    await dashboard.goto(site + '/dashboards/list');
+    await dashboard.getByTestId('dashboards-list-page').waitFor();
+    for (const id of ['new-dashboard-button', 'import-dashboard-button', 'favorite-button']) {
+      assert.equal(await dashboard.getByTestId(id).count(), 0, id);
+    }
+    await dashboard.goto(site + '/dashboards/67527aff0000000000000002');
+    await dashboard.getByText('Reader dashboard', { exact: true }).first().waitFor();
+    await dashboard.getByTestId('dashboard-menu-button').click();
+    await dashboard.getByTestId('enter-kiosk-mode-menu-item').waitFor();
+    for (const id of ['dashboard-name-input', 'add-dropdown-button', 'edit-filters-button',
+      'save-default-query-filters-menu-item', 'favorite-button']) {
+      assert.equal(await dashboard.getByTestId(id).count(), 0, id);
+    }
+    await dashboard.close();
     const anonymous = await browser.newContext();
     assert.equal((await anonymous.request.get(site + '/api/me', {
       headers: { 'X-Forwarded-User': user.email },
@@ -239,6 +281,7 @@ async function run() {
     }
     await rejectedRenewal;
     await context.close();
+    await checkSharedAddress();
     console.log('Keycloak PKCE, named session, scoped reads and membership withdrawal passed.');
   } finally { await browser.close(); }
 }
