@@ -2,6 +2,23 @@
 
 This describes an image built from this checkout. See the [published image](README.md#published-image) for the version available from the registry.
 
+The identity provider owns the account. HyperDX applies the site's [admission policy](src/policy.cjs) before opening a Passport session in the site's MongoDB database. The telemetry collector uses separate credentials.
+
+```mermaid
+flowchart TD
+    accTitle: Signing in to a site-local HyperDX instance
+    accDescr: HyperDX exchanges a code with the provider and checks site policy before storing the reader's session. A denied reader receives HTTP 403.
+    U[Browser] -->|HTTPS callback| H[HyperDX API]
+    H -->|Redeem code over HTTPS| I[Identity provider]
+    I -->|Signed ID token| H
+    H -->|Check verified claims| P[Site policy]
+    P -->|Accept| S[Passport session]
+    P -->|Deny| D[HTTP 403]
+    S -->|Persist| M[(Site MongoDB)]
+```
+
+[Policy tests](tests/policy.test.cjs) cover missing membership and unverified email. The [browser suite](tests/keycloak/browser.cjs) checks that a rejected login leaves the reader without access.
+
 ## From sign-in to a query
 
 1. A reader opens a saved search. The [UI integration](prepare.py) sends the browser to `/api/oidc/login` with the local path. [The login handler](src/hyperdx.cjs) creates a nonce, state and PKCE verifier. MongoDB holds the pending attempt and a digest of a random browser secret. A [host-only, HTTP-only cookie](src/login-state.cjs) carries that secret for five minutes. Each attempt has its own cookie, so two tabs can finish in either order. Anonymous starts do not create Passport sessions.

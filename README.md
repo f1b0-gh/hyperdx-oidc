@@ -4,6 +4,8 @@ Teams that share observability data often need to let people investigate a site 
 
 Readers cannot create or edit dashboards, saved searches, alerts or favorites. The API also denies reads of alerts, the team member list and preset dashboard filters. HyperDX can still show controls for these operations. They return HTTP 403. Use a separate instance, OIDC client, MongoDB database and restricted ClickHouse reader for each site. The OpenTelemetry Collector keeps its own credentials.
 
+[Architecture](ARCHITECTURE.md)
+
 ## Published image
 
 The [December 12 publication](https://github.com/f1b0-gh/hyperdx-oidc/actions/runs/49020953690)
