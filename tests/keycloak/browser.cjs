@@ -141,6 +141,24 @@ async function checkSession(browser) {
     }
     assert.ok((await sid()) === original);
     console.log('Concurrent reads renewed the existing session after the 30-second window.');
+
+    // The test realm has a 45-second token lifetime. A successful refresh
+    // must not give this session a second full 30-second grant.
+    await delay(15_000);
+    const expired = await http.get(site + '/api/me', noRedirect);
+    assert.equal(expired.status(), 401);
+    assert.equal(expired.headers()['x-hyperdx-reauthenticate'], '1');
+    const tab = await context.newPage();
+    const returnTo = '/search?isLive=false';
+    const [redirect] = await Promise.all([
+      tab.waitForResponse(r => r.url().startsWith(callback + '?')),
+      tab.goto(site + '/api/oidc/login?returnTo=' + encodeURIComponent(returnTo)),
+    ]);
+    assert.equal(redirect.status(), 303);
+    assert.equal(redirect.headers().location, site + returnTo);
+    assert.ok((await sid()) !== original);
+    await tab.close();
+    console.log('At the original expiry Keycloak restored the filtered search without a password prompt.');
   }
 
   await http.get(site + '/api/oidc/login', noRedirect);
@@ -239,6 +257,18 @@ async function run() {
     }
     await dashboard.goto(site + '/dashboards/67527aff0000000000000002');
     await dashboard.getByText('Reader dashboard', { exact: true }).first().waitFor();
+    const tile = dashboard.getByTestId('dashboard-tile-events');
+    await tile.getByTestId('number-chart-value').filter({ hasText: /^1$/ }).waitFor();
+    await tile.hover();
+    for (const action of ['actions', 'alerts', 'edit', 'duplicate', 'delete']) {
+      const id = 'tile-' + action + '-button-events';
+      assert.equal(await dashboard.getByTestId(id).count(), 0, id);
+    }
+    // react-grid-layout keeps a disabled handle in the DOM and hides it with CSS.
+    assert.equal(await tile.locator('.react-resizable-handle:visible').count(), 0, 'visible resize handle');
+    assert.equal((await http.patch(site + '/api/dashboards/67527aff0000000000000002',
+      { data: { tiles: [] } })).status(), 403);
+    console.log('The dashboard tile counted one observation and denied edits.');
     await dashboard.getByTestId('dashboard-menu-button').click();
     await dashboard.getByTestId('enter-kiosk-mode-menu-item').waitFor();
     for (const id of ['dashboard-name-input', 'add-dropdown-button', 'edit-filters-button',

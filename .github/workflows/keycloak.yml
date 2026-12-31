@@ -12,6 +12,9 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
+      - run: npm ci --ignore-scripts --no-audit
+      - run: npm audit
       - run: npm test
+      - run: bash tests/release.sh
       - run: ./build.sh
       - run: npm run test:keycloak

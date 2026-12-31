@@ -3,5 +3,6 @@
 !src
 !src/**
 !bootstrap.cjs
+!reader-ui.cjs
 !package-lock.json
 !LICENSE

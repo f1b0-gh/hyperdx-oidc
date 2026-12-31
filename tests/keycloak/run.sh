@@ -23,7 +23,13 @@ for mode in defaults opt-out; do
   "${compose[@]}" up -d app
   "${compose[@]}" exec -T mongo sh -c 'exec "$(command -v mongosh || command -v mongo)" hyperdx --quiet --eval "$1"' check \
     'db.dashboards.insertOne({ _id: ObjectId("67527aff0000000000000002"), team: ObjectId("67527aff0000000000000001"),
-      name: "Reader dashboard", tiles: [], tags: [], filters: [], createdAt: new Date(), updatedAt: new Date() })'
+      name: "Reader dashboard", tags: [], filters: [], createdAt: new Date(), updatedAt: new Date(),
+      tiles: [{ id: "events", x: 0, y: 0, w: 12, h: 6, config: {
+        name: "Observation count", displayType: "number", granularity: "auto",
+        source: db.sources.findOne({ name: "LO observations" })._id.toString().match(/[0-9a-f]{24}/)[0],
+        select: [{ aggFn: "count", valueExpression: "" }], where: "", whereLanguage: "sql",
+        numberFormat: { output: "number", mantissa: 0 }
+      } }] })'
   "${compose[@]}" run --rm --no-deps browser
   "${compose[@]}" logs --no-color app | grep -F 'HyperDX OIDC code exchange Nonce mismatch' >/dev/null
   # Every successful login has now been replaced, signed out or denied on
