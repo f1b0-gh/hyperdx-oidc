@@ -15,6 +15,8 @@ x-hyperdx: &hyperdx
     OIDC_REQUIRED_GROUP: /observe-lo-read
     OIDC_ALLOW_HTTP_LOOPBACK: '1'
     OIDC_SESSION_MAX_AGE_SECONDS: '30'
+    OIDC_REVALIDATE_SESSION: ${OIDC_REVALIDATE_SESSION:-0}
+    OIDC_LOGOUT_PROVIDER: ${OIDC_LOGOUT_PROVIDER:-0}
     USAGE_STATS_ENABLED: 'false'
     DEFAULT_CONNECTIONS: '[{"name":"LO","host":"http://clickhouse:8123","username":"reader","password":"isolated-reader"}]'
     DEFAULT_SOURCES: '[{"name":"LO observations","kind":"log","connection":"LO","from":{"databaseName":"lo","tableName":"observations"},"timestampValueExpression":"Timestamp","displayedTimestampValueExpression":"Timestamp","implicitColumnExpression":"marker","bodyExpression":"marker","serviceNameExpression":"ServiceName","severityTextExpression":"SeverityText","defaultTableSelectExpression":"Timestamp, marker"}]'
@@ -37,7 +39,7 @@ services:
       timeout: 5s
       retries: 60
   clickhouse:
-    image: clickhouse/clickhouse-server:25.8
+    image: clickhouse/clickhouse-server:25.8@sha256:0152dd511befe6a2c2ef53e930726179669b08116da78500b37c51c96ff5ee77
     volumes:
       - ./fixture.sql:/docker-entrypoint-initdb.d/fixture.sql:ro
     environment:
@@ -55,6 +57,9 @@ services:
       clickhouse: {condition: service_started}
   browser:
     build: .
+    environment:
+      OIDC_REVALIDATE_SESSION: ${OIDC_REVALIDATE_SESSION:-0}
+      OIDC_LOGOUT_PROVIDER: ${OIDC_LOGOUT_PROVIDER:-0}
     network_mode: service:keycloak
     depends_on:
       app: {condition: service_started}

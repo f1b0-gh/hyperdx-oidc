@@ -59,3 +59,32 @@ test('renewal restores a local search or dashboard and defaults to search', () =
     assert.equal(returnPath(unsafe, origin), '/search');
   }
 });
+
+test('sign-in restores read-only UI links with filters while excluding redirects and mutations', () => {
+  const origin = 'https://observe.example';
+  const id = '0123456789abcdef01234567';
+  for (const path of ['/search/' + id + '?q=error#row', '/search/list', '/dashboards/list',
+    '/trace/trace-123?source=abc', '/services?from=1', '/service-map', '/sessions',
+    '/search?q=' + 'x'.repeat(3000)]) {
+    assert.equal(returnPath(path, origin), path);
+  }
+  for (const path of ['/api/oidc/login', '/dashboards/import', '/search/not-an-id',
+    '/trace/a/b', '//observe.example/services', '/search?q=' + 'x'.repeat(8192)]) {
+    assert.equal(returnPath(path, origin), '/search');
+  }
+});
+
+test('admission distinguishes local reasons without putting claim values in diagnostics', () => {
+  const invalid = [
+    [{ email_verified: false }, /unverified email/i],
+    [{ groups: ['private-group'] }, /required group/i],
+    [{ iat: 111 }, /future/i],
+  ];
+  for (const [changes, reason] of invalid) {
+    assert.throws(() => membership({ ...claims, ...changes }, cfg(), 105_000), error => {
+      assert.match(error.message, reason);
+      assert.doesNotMatch(error.message, /operator@|private-group|user-id/);
+      return true;
+    });
+  }
+});

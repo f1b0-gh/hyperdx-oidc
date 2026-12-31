@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { sessionRenewal, effectiveSession, evidenceDeadline } = require('../src/session-renewal.cjs');
+const { sessionRenewal, currentSession, effectiveSession, evidenceDeadline } = require('../src/session-renewal.cjs');
 const { fresh, membership } = require('../src/policy.cjs');
 const renewalStore = require('./renewal-store.cjs');
 
@@ -49,6 +49,23 @@ test('two signed exchanges rotate the credential across replicas and stop at ori
   assert.equal(s.tokens.length,2);
 });
 
+test('a later check on the same request revalidates the saved grant and honors logout', async t => {
+  const s = await setup();
+  const saved = s.req.session.oidcGrant;
+  assert.equal(await s.renewal.check(s.req), 200);
+  let now = 162000;
+  t.mock.method(Date, 'now', () => now);
+  s.advance(now);
+  assert.equal((await currentSession(s.req, saved)).until, 222000);
+  assert.equal(saved.until, 160000);
+  assert.equal(evidenceDeadline(saved), 395000);
+  s.destroy();
+  now = 222000;
+  s.advance(now);
+  assert.equal(await currentSession(s.req, saved), undefined);
+  assert.equal(s.tokens.length, 1);
+});
+
 test('rejects mismatched SID, subject, issuer, audience, site admission and expired or stale issued-at',async()=>{
   for (const edit of [{sub:'other'}, {sid:undefined}, {sid:'other'}, {iss:'https://else.invalid'},
     {aud:'other'}, {azp:'other'}, {groups:[]}, {exp:150}, {iat:100}, {iat:999}]) {
@@ -90,4 +107,40 @@ test('invalid_grant refuses the session; an uncertain exchange fails closed with
     assert.equal(s.freshNow(s.req),false);
     assert.deepEqual(s.tokens,['fixture-refresh']);
   }
+});
+
+test('small issuer clock skew cannot extend the local window or the original deadline', async t => {
+  const log = t.mock.method(console, 'warn', () => {});
+  for (const skew of [1, 5, 6]) {
+    const s = await setup(async next => ({
+      claims: () => ({ ...next, iat: next.iat + skew }),
+      access_token: 'private-access', refresh_token: 'private-refresh', expires_in: 300,
+    }));
+    s.advance(162000);
+    assert.equal(await s.renewal.check(s.req), skew > 5 ? 401 : 200);
+    if (skew > 5) {
+      assert.equal(s.store.snapshot(), undefined);
+      continue;
+    }
+    assert.equal(s.store.snapshot().until, 222000);
+    s.advance(380000);
+    assert.equal(await s.renewal.check(s.req), 200);
+    assert.equal(s.store.snapshot().until, 395000);
+  }
+  const lines = log.mock.calls.map(call => call.arguments.join(' '));
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /future/i);
+  assert.doesNotMatch(lines[0], /private-|fixture-|@|idp-session/);
+});
+
+test('renewal failures log only a local reason, even for an issuer error containing secrets', async t => {
+  const log = t.mock.method(console, 'warn', () => {});
+  const s = await setup(async () => { throw Object.assign(Error('secret'), {code:'secret', name:'secret'}); });
+  s.advance(162000);
+  assert.equal(await s.renewal.check(s.req), 503);
+  assert.equal(await s.renewal.check(s.req), 401);
+  assert.equal(log.mock.calls.length, 1);
+  const line = log.mock.calls[0].arguments.join(' ');
+  assert.match(line, /renewal/i);
+  assert.doesNotMatch(line, /secret|fixture-|@|idp-session/);
 });
