@@ -26,5 +26,3 @@ jobs:
           image="ghcr.io/$GITHUB_REPOSITORY"
           docker tag hyperdx-oidc:2.47.0 "$image:sha-$GITHUB_SHA"
           docker push "$image:sha-$GITHUB_SHA"
-          docker tag hyperdx-oidc:2.47.0 "$image:2.47.0"
-          docker push "$image:2.47.0"

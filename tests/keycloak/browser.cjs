@@ -8,6 +8,9 @@ const kc = 'http://127.0.0.1:8180';
 const realm = 'hyperdx-test';
 const callback = site + '/api/oidc/callback';
 const authorization = kc + '/realms/' + realm + '/protocol/openid-connect/auth';
+const revalidate = process.env.OIDC_REVALIDATE_SESSION === '1';
+const providerLogout = process.env.OIDC_LOGOUT_PROVIDER === '1';
+const noRedirect = { maxRedirects: 0 };
 
 async function waitReady(url) {
   for (let i = 0; i < 180; i++) {
@@ -41,9 +44,12 @@ async function login(browser, username, expectedStatus, tamper) {
   const otherCallback = site + '/test/other-client-callback';
   let url;
   if (tamper) {
-    // Preserve the browser's session cookie while changing the outbound request.
+    // Preserve the short-lived login cookie while changing the outbound request.
     const start = await context.request.get(site + '/api/oidc/login', { maxRedirects: 0 });
     assert.equal(start.status(), 303);
+    const cookies = await context.cookies(site);
+    assert.ok(cookies.some(c => c.name.startsWith('hyperdx.oidc.') && c.httpOnly && c.sameSite === 'Lax'));
+    assert.ok(!cookies.some(c => c.name === 'hyperdx.sid'));
     url = new URL(start.headers().location);
   } else {
     const outbound = page.waitForRequest(r => r.url().startsWith(authorization + '?'));
@@ -84,6 +90,81 @@ async function login(browser, username, expectedStatus, tamper) {
   return { context, page, replay: result.url() };
 }
 
+async function checkSession(browser) {
+  const { context, page } = await login(browser, 'lo-reader', 303);
+  await page.close(); // Exclude background UI requests from the expiry check.
+  const http = context.request;
+  const sid = async () => (await context.cookies(site)).find(c => c.name === 'hyperdx.sid')?.value;
+  const before = await sid();
+  assert.ok(before);
+  // Start both attempts before either tab follows the provider's SSO redirects.
+  const paths = ['/services?from=123', '/search/0123456789abcdef01234567?q=error'];
+  const starts = [];
+  for (const path of paths) {
+    const start = await http.get(site + '/api/oidc/login?returnTo=' + encodeURIComponent(path), noRedirect);
+    assert.equal(start.status(), 303);
+    starts.push(new URL(start.headers().location));
+  }
+  const stranger = await browser.newContext();
+  const foreign = callback + '?state=' + starts[0].searchParams.get('state');
+  assert.equal((await stranger.request.get(foreign, noRedirect)).status(), 400);
+  await stranger.close();
+  const originalCookies = await context.cookies(site);
+  const tabs = await Promise.all([context.newPage(), context.newPage()]);
+  let firstCallback;
+  for (const [i, tab] of tabs.entries()) {
+    const [result] = await Promise.all([
+      tab.waitForResponse(r => r.url().startsWith(callback + '?')),
+      tab.goto(starts[i].href, {waitUntil: 'commit'}),
+    ]);
+    assert.equal(result.status(), 303);
+    assert.equal(result.headers().location, site + paths[i]);
+    assert.ok((await sid()) !== before);
+    firstCallback ??= result.url();
+    await tab.close();
+  }
+  assert.ok(!(await context.cookies(site)).some(c => c.name.startsWith('hyperdx.oidc.')));
+  const replay = await browser.newContext();
+  await replay.addCookies(originalCookies);
+  assert.equal((await replay.request.get(firstCallback, noRedirect)).status(), 400);
+  await replay.close();
+  console.log('Both tabs returned to their own pages. Cross-browser and replayed callbacks were refused.');
+
+  if (revalidate) {
+    const original = await sid();
+    await delay(31_000);
+    // No browser page or redirects can mask a failed refresh with a new code flow.
+    const reads = await Promise.all([1, 2].map(() => http.get(site + '/api/me', noRedirect)));
+    for (const response of reads) {
+      assert.equal(response.status(), 200);
+      assert.equal((await response.json()).email, 'lo@example.test');
+    }
+    assert.ok((await sid()) === original);
+    console.log('Concurrent reads renewed the existing session after the 30-second window.');
+  }
+
+  await http.get(site + '/api/oidc/login', noRedirect);
+  const logout = await http.get(site + '/api/logout', noRedirect);
+  assert.equal((await http.get(site + '/api/me', noRedirect)).status(), 401);
+  assert.ok(!(await context.cookies(site)).some(c => c.name.startsWith('hyperdx.oidc.')));
+  if (providerLogout) {
+    assert.equal(logout.status(), 303);
+    const target = new URL(logout.headers().location);
+    assert.equal(target.origin + target.pathname, kc + '/realms/' + realm + '/protocol/openid-connect/logout');
+    assert.equal(target.search, '?client_id=observe-lo');
+    const confirm = await context.newPage();
+    await confirm.goto(target.href);
+    await confirm.locator('#kc-logout').click();
+    await confirm.goto(site + '/api/oidc/login');
+    await confirm.locator('#username').waitFor();
+  } else {
+    assert.equal(logout.status(), 200);
+    assert.match(await logout.text(), /identity provider may still be signed in/);
+  }
+  await context.close();
+  console.log('Logout passed with provider logout ' + (providerLogout ? 'enabled' : 'disabled') + '.');
+}
+
 async function run() {
   await Promise.all([waitReady(kc + '/realms/' + realm + '/.well-known/openid-configuration'),
     waitReady(site + '/api/installation')]);
@@ -91,6 +172,7 @@ async function run() {
   try {
     const browserConfig = await (await fetch(site + '/api/config')).json();
     assert.equal(browserConfig.apiKey, undefined);
+    await checkSession(browser);
     await login(browser, 'x-reader', 403);
     await login(browser, 'lo-reader', 403, 'verifier');
     await login(browser, 'lo-reader', 403, 'nonce');

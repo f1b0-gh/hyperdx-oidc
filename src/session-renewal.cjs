@@ -2,6 +2,7 @@
 
 const { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
+const { AdmissionError, authFailure } = require('./policy.cjs');
 
 const observation = Symbol('oidcSessionObservation');
 const revalidate = Symbol('oidcSessionCheck');
@@ -91,13 +92,15 @@ function sessionRenewal(cfg, store, refresh, membership, clock = Date.now) {
   function renewedUntil(grant, claims, tokens, previousIat) {
     const now = clock();
     if (!clientAudience(claims, cfg.client) || claims.iss !== grant.issuer || claims.sub !== grant.subject ||
-        claims.sid !== grant.evidence.sid || !Number.isSafeInteger(claims.iat) || claims.iat <= previousIat ||
-        claims.iat > Math.floor(now / 1000) || !Number.isSafeInteger(tokens.expires_in) ||
-        tokens.expires_in <= 0 || typeof tokens.access_token !== 'string' || !tokens.access_token) return 0;
-    let identity;
-    try { identity = membership(claims, cfg, now); } catch { return 0; }
-    if (identity.team !== grant.team || identity.group !== grant.group || identity.client !== grant.client) return 0;
-    return Math.min(identity.until, now + tokens.expires_in * 1000, grant.evidence.expiresAt);
+        claims.sid !== grant.evidence.sid) throw new AdmissionError('Token does not match the session');
+    if (!Number.isSafeInteger(tokens.expires_in) || tokens.expires_in <= 0 ||
+        typeof tokens.access_token !== 'string' || !tokens.access_token)
+      throw new AdmissionError('Invalid access token response');
+    const identity = membership(claims, cfg, now);
+    if (claims.iat <= previousIat) throw new AdmissionError('Token issue time did not advance');
+    if (identity.team !== grant.team || identity.group !== grant.group || identity.client !== grant.client)
+      throw new AdmissionError('Site configuration changed');
+    return Math.min(identity.until, now + tokens.expires_in * 1000, evidenceDeadline(grant));
   }
 
   async function rotate(req, owner, row) {
@@ -113,19 +116,18 @@ function sessionRenewal(cfg, store, refresh, membership, clock = Date.now) {
       const tokens = await refresh(previous);
       const claims = tokens.claims();
       const until = renewedUntil(req.session.oidcGrant, claims, tokens, row.iat);
-      if (!(until > clock()) || !await stillBound(req, owner)) {
-        await store.deleteOne(held);
-        return {status: 401};
-      }
+      if (!(until > clock())) throw new AdmissionError('Session expired during renewal');
+      if (!await stillBound(req, owner)) { await store.deleteOne(held); return {status: 401}; }
       const next = tokens.refresh_token ?? previous;
-      if (typeof next !== 'string' || !next) { await store.deleteOne(held); return {status: 401}; }
+      if (typeof next !== 'string' || !next) throw new AdmissionError('Empty refresh token');
       const updated = await store.updateOne(held, {$set: {
         until, iat: claims.iat, revision: row.revision + 1, sealed: seal(owner, next),
       }, $unset: {lease: '', pendingUntil: ''}});
       return updated.matchedCount ? {status: 200, until} : {status: 401};
     } catch (error) {
+      authFailure('session renewal', error);
       await store.deleteOne(held);
-      return {status: error?.error === 'invalid_grant' ? 401 : 503};
+      return {status: error instanceof AdmissionError || error?.error === 'invalid_grant' ? 401 : 503};
     }
   }
 
@@ -166,7 +168,10 @@ function sessionRenewal(cfg, store, refresh, membership, clock = Date.now) {
       if (!(result.until > clock()) || !await stillBound(req, owner)) return 401;
       req[observation] = {owner, until: result.until};
       return 200;
-    } catch { return 503; }
+    } catch (error) {
+      authFailure('renewal store', error);
+      return 503;
+    }
   }
 
   return {bind, check, discard};

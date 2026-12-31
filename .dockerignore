@@ -4,3 +4,4 @@
 !src/**
 !bootstrap.cjs
 !package-lock.json
+!LICENSE

@@ -29,19 +29,21 @@ sess.name = sess.cookie.secure
     api_text = replace_once(api_text, mount, mount + """
 require('/opt/hyperdx-oidc/src/hyperdx.cjs').install(app, {
   express,
+  rateLimiter: require('./utils/rateLimiter').default,
   User: require('./models/user').default,
   Team: require('./models/team').default,
   localMode: config.IS_LOCAL_APP_MODE,
 });
 """)
-    if "export default function AuthPage(" not in frontend.read_text():
+    if frontend.read_text().count("export default function AuthPage(") != 1:
         raise ValueError("HyperDX login and registration component changed")
     docker = dockerfile.read_text()
-    if " AS prod\n" not in docker or " AS node_base\n" not in docker:
+    if docker.count(" AS prod\n") != 1 or docker.count(" AS node_base\n") != 1:
         raise ValueError("Upstream image stages changed")
     config_text = replace_once(public_config.read_text(),
                                "    apiKey: HDX_EXPORTER_ENABLED ? HDX_API_KEY : undefined,\n", "")
-    config_text = config_text.replace("  HDX_API_KEY,\n", "").replace("  HDX_EXPORTER_ENABLED,\n", "")
+    config_text = replace_once(config_text, "  HDX_API_KEY,\n", "")
+    config_text = replace_once(config_text, "  HDX_EXPORTER_ENABLED,\n", "")
     transport_text = replace_once(transport.read_text(), "  return fetch(input, init);", """
   return fetch(input, init).then(response => {
     if (response.status === 401 &&
@@ -90,7 +92,10 @@ RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
 FROM prod AS hyperdx-oidc
 LABEL org.opencontainers.image.source="https://github.com/f1b0-gh/hyperdx-oidc" \\
-      org.opencontainers.image.title="HyperDX OIDC"
+      org.opencontainers.image.title="HyperDX OIDC" \\
+      org.opencontainers.image.licenses="MIT AND Apache-2.0"
+COPY LICENSE /usr/share/licenses/clickstack/LICENSE
+COPY --from=oidc /LICENSE /usr/share/licenses/hyperdx-oidc/LICENSE
 COPY --from=oidc_dependencies /opt/hyperdx-oidc/node_modules /opt/hyperdx-oidc/node_modules
 COPY --from=oidc /src /opt/hyperdx-oidc/src
 COPY --from=oidc /bootstrap.cjs /app/packages/api/bin/oidc-bootstrap.cjs
