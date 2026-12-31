@@ -88,3 +88,43 @@ test('admission distinguishes local reasons without putting claim values in diag
     });
   }
 });
+
+test('shared address limit is configurable and session options default on with explicit opt-outs', () => {
+  assert.equal(cfg().loginMaxPerMinute, 600);
+  assert.equal(settings({ ...env, OIDC_LOGIN_MAX_PER_MINUTE: '1200' }).loginMaxPerMinute, 1200);
+  for (const value of ['0', '-1', '1.2', '', 'NaN', '1e3', '9007199254740992']) {
+    assert.throws(() => settings({ ...env, OIDC_LOGIN_MAX_PER_MINUTE: value }), /OIDC_LOGIN_MAX_PER_MINUTE/);
+  }
+  for (const [name, field] of [['OIDC_REVALIDATE_SESSION', 'revalidate'], ['OIDC_LOGOUT_PROVIDER', 'providerLogout']]) {
+    assert.equal(cfg()[field], true);
+    assert.equal(settings({ ...env, [name]: '0' })[field], false);
+    assert.equal(settings({ ...env, [name]: '1' })[field], true);
+    assert.throws(() => settings({ ...env, [name]: 'false' }), new RegExp(name));
+  }
+});
+
+test('first login allows five seconds of clock lead without extending the local grant', () => {
+  assert.equal(membership({ ...claims, iat: 110 }, cfg(), 105_000).until, 165_000);
+  assert.throws(() => membership({ ...claims, iat: 111 }, cfg(), 105_000), /future/);
+  assert.throws(() => membership({ ...claims, iat: 110, exp: 105 }, cfg(), 105_000), /Expired/);
+});
+
+test('provider diagnostics report only known codes and never include arbitrary provider data', t => {
+  const { authFailure } = require('../src/policy.cjs');
+  const log = t.mock.method(console, 'warn', () => {});
+  for (const [cause, reason] of [
+    [{error: 'invalid_client', error_description: 'private'}, 'invalid_client'],
+    [{error: 'invalid_grant'}, 'invalid_grant'],
+    [{code: 'OAUTH_TIMEOUT'}, 'OAUTH_TIMEOUT'],
+    [{cause: {code: 'ENOTFOUND', hostname: 'private'}}, 'ENOTFOUND'],
+    [{cause: {code: 'CERT_HAS_EXPIRED'}}, 'CERT_HAS_EXPIRED'],
+    [{code: 'OAUTH_JWT_CLAIM_COMPARISON_FAILED', cause: {cause: {claim: 'nonce', expected: 'private'}}}, 'Nonce mismatch'],
+    [{code: 'OAUTH_JWT_CLAIM_COMPARISON_FAILED', cause: {cause: {claim: 'private'}}}, 'OAUTH_JWT_CLAIM_COMPARISON_FAILED'],
+    [{code: 'OAUTH_WWW_AUTHENTICATE_CHALLENGE', status: 401}, 'OAUTH_WWW_AUTHENTICATE_CHALLENGE'],
+    [{error: 'private', code: 'ERR_TLS_private', cause: {code: 'private'}}, 'Request failed'],
+    [{code: '__proto__', error: 'constructor'}, 'Request failed'],
+  ]) {
+    authFailure('code exchange', Object.assign(new Error('private'), {name: 'private'}, cause));
+    assert.deepEqual(log.mock.calls.at(-1).arguments, ['HyperDX OIDC', 'code exchange', reason]);
+  }
+});

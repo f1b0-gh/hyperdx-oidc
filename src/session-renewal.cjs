@@ -25,10 +25,10 @@ function effectiveSession(req, grant, now = Date.now()) {
   return { ...grant, until: seen.until };
 }
 
-async function currentSession(req, saved, now = Date.now()) {
+async function currentSession(req, saved, now = Date.now(), check = req[revalidate]) {
   const grant = effectiveSession(req, saved, now);
-  if (!grant || grant.until > now || !req[revalidate]) return grant;
-  const status = await req[revalidate](req);
+  if (!grant || grant.until > now || !check) return grant;
+  const status = await check(req);
   if (status === 503) throw Error('OIDC renewal unavailable');
   return status === 200 ? effectiveSession(req, saved) : undefined;
 }

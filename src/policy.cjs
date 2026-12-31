@@ -3,11 +3,38 @@
 // Only fixed, locally defined messages are safe to include in authentication logs.
 class AdmissionError extends Error {}
 
+const providerErrors = new Set([
+  'invalid_client', 'invalid_grant', 'invalid_scope', 'invalid_request', 'unauthorized_client',
+  'access_denied', 'server_error', 'temporarily_unavailable', 'login_required', 'interaction_required',
+]);
+const diagnosticCodes = new Set([
+  'OAUTH_TIMEOUT', 'OAUTH_ABORT', 'OAUTH_WWW_AUTHENTICATE_CHALLENGE',
+  'OAUTH_JWT_CLAIM_COMPARISON_FAILED', 'OAUTH_JWT_TIMESTAMP_CHECK_FAILED',
+  'OAUTH_JSON_ATTRIBUTE_COMPARISON_FAILED', 'OAUTH_KEY_SELECTION_FAILED',
+  'OAUTH_INVALID_RESPONSE', 'OAUTH_RESPONSE_IS_NOT_CONFORM', 'OAUTH_RESPONSE_IS_NOT_JSON',
+  'OAUTH_MISSING_SERVER_METADATA', 'OAUTH_INVALID_SERVER_METADATA', 'OAUTH_PARSE_ERROR',
+  'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT',
+  'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'ERR_TLS_CERT_ALTNAME_INVALID',
+  'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+]);
+
+function failureReason(error) {
+  if (error instanceof AdmissionError) return error.message;
+  if (error?.code === 11000) return 'Account conflict';
+  if (providerErrors.has(error?.error)) return error.error;
+  // openid-client wraps oauth4webapi's comparison error. Its cause contains
+  // the expected nonce and the entire claims object, which must stay private.
+  if (error?.code === 'OAUTH_JWT_CLAIM_COMPARISON_FAILED' && error.cause?.cause?.claim === 'nonce')
+    return 'Nonce mismatch';
+  for (const code of [error?.code, error?.cause?.code]) {
+    if (diagnosticCodes.has(code)) return code;
+  }
+  return 'Request failed';
+}
+
 function authFailure(stage, error) {
-  const reason = error instanceof AdmissionError ? error.message
-    : error?.error === 'invalid_grant' ? 'invalid_grant'
-    : error?.code === 11000 ? 'Account conflict' : 'Request failed';
-  console.warn('HyperDX OIDC', stage, reason);
+  console.warn('HyperDX OIDC', stage, failureReason(error));
 }
 
 function required(env, name) {
@@ -18,6 +45,11 @@ function required(env, name) {
 
 function settings(env) {
   const httpTest = env.OIDC_ALLOW_HTTP_LOOPBACK === '1';
+  function enabled(name) {
+    const value = env[name] ?? '1';
+    if (value !== '1' && value !== '0') throw new Error(name + ' must be 0 or 1');
+    return value === '1';
+  }
   function url(name) {
     const value = new URL(required(env, name));
     const local = ['127.0.0.1', 'localhost', '[::1]'].includes(value.hostname);
@@ -33,11 +65,16 @@ function settings(env) {
   if (!/^[0-9a-f]{24}$/.test(team)) throw new Error('Invalid OIDC_TEAM_ID');
   const seconds = Number(env.OIDC_SESSION_MAX_AGE_SECONDS ?? '60');
   if (!Number.isInteger(seconds) || seconds < 1 || seconds > 3600) throw new Error('Invalid session age');
+  const limit = env.OIDC_LOGIN_MAX_PER_MINUTE ?? '600';
+  if (!/^[1-9]\d*$/.test(limit) || !Number.isSafeInteger(Number(limit)))
+    throw new Error('OIDC_LOGIN_MAX_PER_MINUTE must be a positive integer');
   if (required(env, 'EXPRESS_SESSION_SECRET').length < 32) throw new Error('Use a random session secret of at least 32 characters');
   return {
     issuer, team, seconds, httpTest, origin: frontend.origin,
     callback: frontend.origin + '/api/oidc/callback',
-    providerLogout: env.OIDC_LOGOUT_PROVIDER === '1',
+    loginMaxPerMinute: Number(limit),
+    revalidate: enabled('OIDC_REVALIDATE_SESSION'),
+    providerLogout: enabled('OIDC_LOGOUT_PROVIDER'),
     client: required(env, 'OIDC_CLIENT_ID'), secret: required(env, 'OIDC_CLIENT_SECRET'),
     group: required(env, 'OIDC_REQUIRED_GROUP'),
   };

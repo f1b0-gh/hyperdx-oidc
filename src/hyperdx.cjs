@@ -2,7 +2,7 @@
 
 const { AdmissionError, authFailure, settings, membership, fresh, readerRoute, returnPath } = require('./policy.cjs');
 const { loginState } = require('./login-state.cjs');
-const { effectiveSession, sessionRenewal } = require('./session-renewal.cjs');
+const { currentSession, sessionRenewal } = require('./session-renewal.cjs');
 
 const sessionCall = (owner, method, ...args) =>
   new Promise((resolve, reject) => owner[method](...args, err => err ? reject(err) : resolve()));
@@ -13,9 +13,17 @@ function install(app, { express, User, Team, localMode, rateLimiter }) {
   const oidc = require('openid-client');
   const pending = User.db.collection('oidc_pending');
   const attempts = loginState(cfg.origin);
-  const limitStarts = rateLimiter({ windowMs: 60_000, max: 60, standardHeaders: true, legacyHeaders: false });
+  const limitStarts = rateLimiter({
+    windowMs: 60_000, max: cfg.loginMaxPerMinute, standardHeaders: true, legacyHeaders: false,
+    handler(req, res) {
+      const reset = req.rateLimit.resetTime?.getTime() ?? Date.now() + 60_000;
+      const seconds = Math.max(1, Math.ceil((reset - Date.now()) / 1000));
+      return res.set({ 'Retry-After': String(seconds), 'Cache-Control': 'no-store' }).status(429)
+        .type('text').send('Too many sign-ins from this network. Reload this page in ' + seconds + ' seconds.');
+    },
+  });
   const router = express.Router();
-  const renew = process.env.OIDC_REVALIDATE_SESSION === '1' ? sessionRenewal(
+  const renew = cfg.revalidate ? sessionRenewal(
     cfg, User.db.collection('oidc_session_renewals'),
     async token => oidc.refreshTokenGrant(await client(), token), membership,
   ) : undefined;
@@ -73,7 +81,8 @@ function install(app, { express, User, Team, localMode, rateLimiter }) {
 
   router.get('/oidc/login', limitStarts, async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    if (attempts.full(req.headers.cookie)) return res.status(429).send('Too many pending sign-ins. Try again in five minutes.');
+    if (attempts.full(req.headers.cookie)) return res.set('Retry-After', String(attempts.lifetime / 1000))
+      .status(429).send('Too many pending sign-ins. Finish another sign-in or reload this page in five minutes.');
     try {
       const [config] = await Promise.all([client(), ensureIndexes()]);
       const state = oidc.randomState();
@@ -163,25 +172,24 @@ function install(app, { express, User, Team, localMode, rateLimiter }) {
       'On a shared device, sign out there too. <a href="/api/oidc/login">Sign in</a>');
   });
 
-  if (renew) router.use(async (req, res, next) => {
-    const path = req.path;
-    if (!readerRoute(req.method, path)) return next();
-    if ((req.headers.origin && req.headers.origin !== cfg.origin) || req.headers['sec-fetch-site'] === 'cross-site') return next();
-    // Existing route handlers retain their own method, admission and 401 UI.
-    if (await renew.check(req) === 503) return res.set('Cache-Control', 'no-store').sendStatus(503);
-    return next();
-  });
-
-  router.use(siteReader(cfg));
+  router.use(siteReader(cfg, renew?.check));
   app.use(router);
 }
 
-function siteReader(cfg) {
-  return (req, res, next) => {
+function siteReader(cfg, check) {
+  return async (req, res, next) => {
     const path = req.path;
     if (req.method === 'GET' && ['/health', '/ready', '/installation'].includes(path)) return next();
     if (!readerRoute(req.method, path)) return res.sendStatus(403);
-    const grant = effectiveSession(req, req.session.oidcGrant);
+    let grant = req.session.oidcGrant;
+    if (check && (!req.headers.origin || req.headers.origin === cfg.origin) &&
+        req.headers['sec-fetch-site'] !== 'cross-site') {
+      try {
+        grant = await currentSession(req, grant, Date.now(), check);
+      } catch {
+        return res.set('Cache-Control', 'no-store').sendStatus(503);
+      }
+    }
     if (!fresh(grant, cfg, Date.now()) || !req.user ||
         grant.user !== String(req.user._id) || String(req.user.team) !== cfg.team) {
       res.set({ 'X-HyperDX-Reauthenticate': '1', 'Cache-Control': 'no-store' });

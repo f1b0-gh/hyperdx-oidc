@@ -37,3 +37,29 @@ test('health remains public and password enrollment is refused on the API itself
     assert.equal(request(path, 'POST', grant, user).result.status, 403);
   }
 });
+
+test('only eligible reads renew and an unavailable provider does not trigger a login loop', async () => {
+  const expired = { ...grant, until: 0 };
+  async function read(headers, check, path = '/me') {
+    const req = { path, method: 'GET', headers, user, session: { oidcGrant: expired } };
+    const res = {
+      set(fields) { this.headers = fields; return this; },
+      sendStatus(status) { this.status = status; },
+    };
+    await siteReader(cfg, check)(req, res, () => { res.status = 200; });
+    return res;
+  }
+  let calls = 0;
+  const unavailable = () => { calls++; return 503; };
+  assert.equal((await read({}, unavailable, '/alerts')).status, 403);
+  assert.equal((await read({ origin: 'https://other.example' }, unavailable)).status, 401);
+  assert.equal((await read({ 'sec-fetch-site': 'cross-site' }, unavailable)).status, 401);
+  assert.equal(calls, 0);
+  const failed = await read({}, unavailable);
+  assert.equal(calls, 1);
+  assert.equal(failed.status, 503);
+  assert.equal(failed.headers['X-HyperDX-Reauthenticate'], undefined);
+  const refused = await read({}, () => 401);
+  assert.equal(refused.status, 401);
+  assert.equal(refused.headers['X-HyperDX-Reauthenticate'], '1');
+});
