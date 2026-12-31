@@ -1,5 +1,6 @@
 {
   "realm": "hyperdx-test", "enabled": true, "sslRequired": "none", "registrationAllowed": false,
+  "accessTokenLifespan": 45,
   "groups": [{"name": "observe-lo-read"}, {"name": "observe-x-read"}],
   "clients": [{
     "clientId": "observe-lo", "protocol": "openid-connect", "enabled": true,

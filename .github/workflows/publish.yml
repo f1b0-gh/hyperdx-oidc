@@ -4,50 +4,67 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
-      promote_digest:
-        description: "Repoint 2.47.0 to this verified main image digest. Leave blank to build."
-        type: string
-        required: false
+      release:
+        description: "Sign and tag the tested image pinned in release.json"
+        type: boolean
+        default: false
 permissions:
   contents: read
-  packages: write
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main' && !inputs.promote_digest
+    if: github.ref == 'refs/heads/main' && !inputs.release
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
+      - run: npm ci --ignore-scripts --no-audit
+      - run: npm audit
       - run: npm test
+      - run: bash tests/release.sh
       - run: ./build.sh
       - run: npm run test:keycloak
       - name: Publish qualified image
+        id: push
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          image="ghcr.io/$GITHUB_REPOSITORY"
-          docker tag hyperdx-oidc:2.47.0 "$image:sha-$GITHUB_SHA"
-          docker push "$image:sha-$GITHUB_SHA"
-  promote:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.promote_digest != ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Promote the published image for this main commit
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DIGEST: ${{ inputs.promote_digest }}
         run: |
           set -euo pipefail
-          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          image="ghcr.io/$GITHUB_REPOSITORY"
-          digest_of() {
-            docker buildx imagetools inspect "$1" | awk '/^Digest:/ {print $2}'
-          }
-          test "$(digest_of "$image:sha-$GITHUB_SHA")" = "$DIGEST"
-          docker buildx imagetools create --prefer-index=false --tag "$image:2.47.0" "$image@$DIGEST"
-          test "$(digest_of "$image:2.47.0")" = "$DIGEST"
+          image="ghcr.io/$GITHUB_REPOSITORY:sha-$GITHUB_SHA"
+          docker tag hyperdx-oidc:2.47.0 "$image"
+          digest=$(docker push "$image" | tee /dev/stderr | awk '$2 == "digest:" {print $3}')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+  sign:
+    needs: publish
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (needs.publish.result == 'success' || (inputs.release && needs.publish.result == 'skipped'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency: sign-${{ inputs.release && 'release' || github.sha }}
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign and verify the digest before assigning a release version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_DIGEST: ${{ needs.publish.outputs.digest }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          bash .github/sign-image.sh

@@ -9,73 +9,6 @@ def replace_once(contents, marker, replacement):
     return contents.replace(marker, replacement)
 
 
-def reader_ui(src):
-    """Keep query and navigation controls. The API independently enforces access."""
-    def edit(page, start, replacement="", *, through=None, count=1):
-        path = src / (page + ".tsx")
-        text = path.read_text()
-        if text.count(start) != count:
-            raise ValueError(f"Expected {count} matches in {page} for {start!r}")
-        if through is not None:
-            begin = text.index(start)
-            end = text.index(through, begin + len(start))
-            start = text[begin:end + len(through)]
-        path.write_text(text.replace(start, replacement))
-
-    nav = "components/AppNav/AppNav"
-    edit(nav, "!link.cloudOnly || !IS_LOCAL_MODE", "!link.cloudOnly")
-    edit(nav, "No favorites. Star on", "View all", count=2)
-    edit(nav, "{/* Team Settings (Cloud only) */}",
-         '{!isCollapsed && <Text size="xs" c="dimmed" px="sm">Read-only access</Text>}',
-         through="            )}")
-    edit(nav, "<OnboardingChecklist onAddDataClick={openInstallInstructions} />")
-    edit("Spotlights", "...settingsActions,")
-    for action in ("new-dashboard", "alerts"):
-        edit("Spotlights", "      {\n        id: '" + action + "',", through="\n      },")
-    edit("components/SourceSelect", "!!onCreate || !!onEdit || !!onManageSources || ")
-    edit("components/SourceSelect", "onEdit={onEdit}", through="onCreate={onCreate}")
-    edit("components/FavoriteButton", "  const { isFavorited, toggleFavorite }",
-         "  return null;", through="</Tooltip>\n  );")
-
-    edit("DBSearchPage", '<Group justify="space-between" align="flex-end">\n            <InlineNameInput',
-         '<Text fw={600}>{savedSearch.name}</Text>', through="\n          </Group>")
-    edit("DBSearchPage", '{!savedSearchId ? (\n              <Button\n                data-testid="save-search-button"',
-         through="</Group>\n              </Button>\n            )}")
-    edit("DBChartPage", "          enableAlerts\n", "          enableAlerts={false}\n")
-    services = "ServicesDashboardPage/ServicesDashboardPage"
-    edit(services, "enabled: !IS_LOCAL_MODE", "enabled: false")
-    edit(services, '{!IS_LOCAL_MODE && (\n              <Tooltip withArrow label="Edit Filters"',
-         through="\n            )}")
-
-    dashboards = "components/Dashboards/DashboardsListPage"
-    searches = "components/SavedSearches/SavedSearchesListPage"
-    for page in (dashboards, searches):
-        edit(page, "onDelete={handleDelete}")
-    edit(searches, "onDelete={() => handleDelete(s.id)}", count=2)
-    edit(dashboards, "onDelete={() => handleDelete(d.id)}")
-    edit(dashboards, 'actions={\n          <Group gap="xs" align="center">', through="\n        }")
-    edit(dashboards, '<Group>\n                <Button\n                  component={Link}\n                  href="/dashboards/import"',
-         through="</Group>")
-
-    # Use the upstream read-only view for dashboard tiles and containers.
-    page = "DBDashboardPage"
-    edit(page, "const dashboardName = (",
-         "const dashboardName = <Text fw={600}>{dashboard?.name}</Text>;",
-         through="\n  );")
-    edit(page, '{dashboard?.id && (\n        <FavoriteButton', through='      <Menu width={250}>',
-         replacement='<Menu width={250}>')
-    edit(page, "<Menu.Item\n                    leftSection={<IconTimelineEvent", through="</Menu.Item>")
-    edit(page, "<Menu.Item\n            leftSection={<IconUpload", through="Delete Dashboard\n          </Menu.Item>")
-    edit(page, '<Tooltip\n        withArrow\n        label="Edit filters and variables"', through="</Tooltip>")
-    edit(page, "{!isKioskMode && isLocalDashboard && (", through="\n      )}")
-    edit(page, '{!isKioskMode && (\n            <Menu position="top" width={200}>', through="\n          )}")
-    edit(page, "readOnly={isKioskMode}", "readOnly", count=2)
-    edit(page, "enabled: !isKioskMode", "enabled: false")
-    edit(page, "isKioskMode ? undefined : onUngroupedLayoutChange", "undefined")
-    edit(page, "isDraggable={!isKioskMode}", "isDraggable={false}")
-    edit(page, "isResizable={!isKioskMode}", "isResizable={false}")
-
-
 def prepare(root):
     api = root / "packages/api/src/api-app.ts"
     proxy = root / "packages/api/src/routers/api/clickhouseProxy.ts"
@@ -104,10 +37,13 @@ require('/opt/hyperdx-oidc/src/hyperdx.cjs').install(app, {
 """)
     if frontend.read_text().count("export default function AuthPage(") != 1:
         raise ValueError("HyperDX login and registration component changed")
-    reader_ui(frontend.parent)
     docker = dockerfile.read_text()
     if docker.count(" AS prod\n") != 1 or docker.count(" AS node_base\n") != 1:
         raise ValueError("Upstream image stages changed")
+    app_source = "COPY --from=app ./src ./packages/app/src"
+    docker = replace_once(docker, app_source, app_source + """
+COPY --from=oidc /reader-ui.cjs ./packages/app/reader-ui.cjs
+RUN node ./packages/app/reader-ui.cjs ./packages/app/src""")
     config_text = replace_once(public_config.read_text(),
                                "    apiKey: HDX_EXPORTER_ENABLED ? HDX_API_KEY : undefined,\n", "")
     config_text = replace_once(config_text, "  HDX_API_KEY,\n", "")

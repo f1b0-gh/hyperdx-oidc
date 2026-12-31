@@ -45,3 +45,9 @@ When a reader signs in again, HyperDX deletes the previous renewal record before
 `/api/logout` clears outstanding login cookies, destroys the local session and removes its renewal record. With `OIDC_LOGOUT_PROVIDER=0`, sign-out ends here. By default HyperDX then redirects the signed-in reader to the provider's discovered [logout endpoint](https://openid.net/specs/openid-connect-rpinitiated-1_0.html). The request sends the client ID without an ID token or a return URL. Confirm sign-out at the provider, which can affect other applications using that session.
 
 If discovery fails or the provider does not advertise an endpoint, HyperDX displays the local sign-out notice. If the provider page is unreachable or the reader cancels, the local session remains closed. On a shared device, verify that the provider session has ended before leaving.
+
+## Image identity
+
+The [publication workflow](.github/workflows/publish.yml) runs the dependency audit, unit tests and browser suite before pushing a commit-specific image. A separate job has permission to request a GitHub Actions identity token. [The signing script](.github/sign-image.sh) compares the registry digest with the push result, signs that digest with Cosign and verifies the signature against the workflow identity on `main`.
+
+The [release record](release.json) pairs an OIDC revision with a digest and its successful build. The manual release job checks that build and its commit-specific registry tag. It verifies the signature before creating the versioned tag. A different digest under an existing version stops the job. The [release tests](tests/release.sh) also check that the README and changelog agree with the record.
