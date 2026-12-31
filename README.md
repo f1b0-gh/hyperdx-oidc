@@ -8,17 +8,17 @@ Readers cannot create or edit dashboards, saved searches, alerts or favorites. T
 
 ## Published image
 
-The [December 12 publication](https://github.com/f1b0-gh/hyperdx-oidc/actions/runs/49020953690)
-built the Linux x86-64 image from [`029f33c8`](https://github.com/f1b0-gh/hyperdx-oidc/commit/029f33c82b4c7947e6b9481d0baf8229e3be3075).
-The registry returned the same manifest for `2.47.0` and
-`sha-029f33c82b4c7947e6b9481d0baf8229e3be3075` on December 31, 2026.
-The version names the upstream ClickStack release. Use the digest to select this build.
+The [December 31, 2026 publication](https://github.com/f1b0-gh/hyperdx-oidc/actions/runs/52950962776)
+built the Linux x86-64 image from [`4f26707d`](https://github.com/f1b0-gh/hyperdx-oidc/commit/4f26707d9ea1811582ded0ae62b729d7ece85bfe).
+Use this verified digest to get independent sign-ins across tabs, optional session renewal and provider sign-out.
 
 ```sh
-docker pull ghcr.io/f1b0-gh/hyperdx-oidc@sha256:de9b701f93a38bdbf29cecd72d73b44279019887492fa90d94d34b29e0a3e02a
+docker pull ghcr.io/f1b0-gh/hyperdx-oidc@sha256:3bea8b6d8df27df6eec075650b8325db0ba5f98356b1ad535551eaa25e2e48ee
 ```
 
-This image supports optional session renewal. The [December 6 build](https://github.com/f1b0-gh/hyperdx-oidc/commit/4977bf7cf3914ee8864dfd98888730cd2908d93b) ignores that setting. The published December 12 build ties pending sign-ins to the Passport session, so overlapping sign-ins can produce HTTP 400. It signs out of HyperDX only. See [the source build](#build-and-test-the-source) for differences.
+The registry tag `sha-4f26707d9ea1811582ded0ae62b729d7ece85bfe` resolves to this digest.
+The `2.47.0` tag refers to an earlier build for the same upstream ClickStack version.
+New builds use commit-specific tags.
 
 ## Configure a site
 
@@ -34,6 +34,7 @@ Register a confidential web client with the identity provider. Enable authorizat
 | `OIDC_TEAM_ID` | The sole team's 24-character lowercase MongoDB ObjectId, or a new ID chosen once for a fresh database |
 | `OIDC_SESSION_MAX_AGE_SECONDS` | Seconds between membership checks. Defaults to 60 and accepts 1–3600 |
 | `OIDC_REVALIDATE_SESSION` | Defaults to off. Set to `1` for [server-side renewal](#session-lifetime-and-sign-out) |
+| `OIDC_LOGOUT_PROVIDER` | Defaults to local logout. Set to `1` to offer [provider sign-out](ARCHITECTURE.md#sign-out) after closing the HyperDX session |
 | `EXPRESS_SESSION_SECRET` | Random secret of at least 32 characters, shared by this site's replicas |
 | `MONGO_URI`, `DEFAULT_CONNECTIONS`, `DEFAULT_SOURCES` | Standard HyperDX configuration. Use a SELECT-only connection restricted to approved views |
 | `DASHBOARD_PROVISIONER_DIR` | Optional directory of dashboard JSON files mounted in the container. The [upstream entrypoint](https://github.com/ClickHouse/ClickStack/blob/041c19bc547bca37308aecc17da141c8340e1d35/docker/hyperdx/entry.prod.sh) starts the provisioner on startup |
@@ -48,11 +49,13 @@ Start the application with the default entrypoint and open the UI. Sign in with 
 
 ## Session lifetime and sign-out
 
-By default, the server retains no refresh token. Authorization ends at ID-token expiry or the configured age from issuance, whichever comes first. The next protected request returns 401 and the UI starts another sign-in. Keycloak may reuse its single sign-on session. The published image restores Search and dashboard URLs up to 2,048 characters and otherwise opens Search. Results already on screen can remain visible.
+Each login attempt uses a separate five-minute cookie. After sign-in, HyperDX can return to Search, saved searches, dashboards, traces and services. A disallowed path or a decoded path longer than 8,192 characters falls back to Search. Proxy request limits can be lower.
+
+By default, the server retains no refresh token. Authorization ends at ID-token expiry or the configured age from issuance, whichever comes first. The next protected request returns 401 and the UI starts another sign-in. Keycloak may reuse its single sign-on session. Results already on screen can remain visible.
 
 With `OIDC_REVALIDATE_SESSION=1`, HyperDX can store an encrypted refresh token in MongoDB. The provider must issue a session ID (`sid`), a refresh token and a positive access-token lifetime. Renewal requires a fresh signed ID token with the same identity and session, verified email and current group. The original ID-token expiry and initial access-token lifetime cap renewal. Missing evidence or rejected membership requires another sign-in. A provider outage can return 503.
 
-**On shared devices, sign out at the identity provider too.** Local logout destroys the HyperDX session. Signing back in may take no password.
+**On shared devices, sign out at the identity provider too.** Local logout destroys the HyperDX session. Signing back in may take no password. With `OIDC_LOGOUT_PROVIDER=1`, confirm sign-out on the provider page. If the provider has no logout endpoint, sign out there separately.
 
 ## Build and test the source
 
@@ -67,8 +70,6 @@ npm run test:keycloak
 ```
 
 The build downloads [pinned ClickStack source](https://github.com/ClickHouse/ClickStack/tree/041c19bc547bca37308aecc17da141c8340e1d35), applies [the integration](prepare.py) and builds `hyperdx-oidc:2.47.0`. It prints the temporary checkout path and removes it on exit. Review the patch points when changing the upstream revision.
-
-This checkout uses a separate five-minute cookie per login attempt, accepts up to five seconds of issuer clock lead, and restores additional reader pages including saved searches, traces and services. The decoded return path limit is 8,192 characters. Proxy request limits can be lower. Set **`OIDC_LOGOUT_PROVIDER=1` on a source build** to offer [provider sign-out](ARCHITECTURE.md#sign-out). The published digest above lacks this option.
 
 The [browser suite](tests/keycloak/browser.cjs) runs on a private Compose network with real Keycloak, MongoDB, ClickHouse and Chromium. It checks both session modes, overlapping sign-ins, callback replay, PKCE, nonce, client binding, logout and withdrawal of group access. A reader must see `lo-observation` and receive 403 for the other site's table. The suite publishes no host ports and removes its containers and volumes on exit.
 
